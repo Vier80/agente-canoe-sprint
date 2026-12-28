@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """
-lettori_canoe_sprint.py · versione 0.1 (28/12/2026)
+lettori_canoe_sprint.py · versione 0.2 (28/12/2026)
+  0.2: lettori dei tre libri PDF, semifinali A e B, nazione del Kosovo sul sito IMAS
 Progetto LA28 · Canoa sprint · scheda 94
 
 COSA CONTIENE
@@ -17,6 +18,7 @@ Ogni Coppa del Mondo ha un cronometrista diverso, quindi un sito diverso:
   digicorp     results.szeged2026.com                 Szeged 2026
   microplus    crs-ta2026-api.microplustiming...      Giochi del Mediterraneo 2026
   paddle       paddleworldwide.com                    classifiche finali 2026 (solo controllo)
+  libro_*      cdn.paddleworldwide.com (PDF)          Szeged 2025, Mondiali 2025, Asiatici 2026
 
 Tutti i lettori restituiscono le stesse cose, cosi' l'agente non deve sapere
 da quale sito arrivano i dati. Una RIGA = un equipaggio in una gara:
@@ -89,15 +91,17 @@ ROMANI = {"I": 1, "II": 2, "III": 3, "IV": 4, "V": 5, "VI": 6, "VII": 7, "VIII":
 def riconosci_turno(testo):
     """"Heat IV" -> ("Heat", 4) · "Semi - Final 2" -> ("Semifinal", 2) ·
     "FINAL A" -> ("Final A", None) · "Final" -> ("Final A", None).
+    Nel K1 1000 uomini del 2025 le semifinali sono di due livelli:
+    "Semifinal A 3" oppure "Semifinal A3" -> ("Semifinal A", 3).
     I nomi sono gli stessi del db Agente Rowing. Se non lo capisce: (testo, None)."""
     t = pulisci(testo)
     m = re.search(r"\b(Heat|Round)\b\s*([IVX]+|\d+)?", t, flags=re.I)
     if m:
         n = m.group(2)
         return "Heat", (int(n) if n and n.isdigit() else ROMANI.get((n or "").upper(), 1))
-    m = re.search(r"semi\s*-?\s*finals?\s*-?\s*(\d+)?", t, flags=re.I)
+    m = re.search(r"semi\s*-?\s*finals?\s*-?\s*(?:([AB])(?![A-Za-z]))?\s*(\d+)?", t, flags=re.I)
     if m:
-        return "Semifinal", int(m.group(1) or 1)
+        return "Semifinal" + (f" {m.group(1).upper()}" if m.group(1) else ""), int(m.group(2) or 1)
     m = re.search(r"\bfinal\b\s*-?\s*([A-F])?\b", t, flags=re.I)
     if m:
         return "Final " + (m.group(1) or "A").upper(), None
@@ -330,6 +334,9 @@ def imas_gare(html, data):
             stato = trova_stato(tr.get_text(" "))
             nazione = tr.select_one('[data-testid="public-lane-nation"] abbr')
             noc = noc_standard(nazione.get_text()) if nazione else noc_standard(cella("nation"))
+            if not noc:                                    # il Kosovo non ha bandiera: la sigla e' un testo semplice
+                sigla = tr.select_one("td div span.font-medium")
+                noc = noc_standard(sigla.get_text()) if sigla else ""
             noc = {"SIN": "SGP"}.get(noc, noc)             # codice vecchio di Singapore
             if noc == "AIN":                               # la lettera A o B sta nel nome della barca
                 m = re.search(r"AIN-[AB]", tr.get_text(" "))
@@ -429,3 +436,147 @@ def paddle_classifiche(html):
             righe.append(r)
         out[prova] = righe
     return out
+
+
+# ---------------------------------------------------------------------------
+# 9. LIBRI DEI RISULTATI IN PDF (Szeged 2025, Mondiali 2025, Asiatici 2026)
+#    Le funzioni ricevono "pagine": per ogni pagina l'elenco delle parole con la
+#    loro posizione, come le da' pdfplumber: {"text", "x0", "top"} (top = distanza
+#    dall'alto). Restituiscono le gare gia' nella forma degli altri lettori.
+# ---------------------------------------------------------------------------
+TEMPO = r"(?:\d+:)?\d+\.\d+"
+STATO = r"\b(" + "|".join(STATI) + r")\b"
+
+
+def righe_di_testo(parole):
+    """Mette insieme le parole alla stessa altezza: una stringa per ogni riga della pagina."""
+    righe = []
+    for p in sorted(parole, key=lambda p: (p["top"], p["x0"])):
+        if righe and abs(righe[-1]["top"] - p["top"]) <= 3:
+            righe[-1]["parole"].append(p)
+        else:
+            righe.append({"top": p["top"], "parole": [p]})
+    return [pulisci(" ".join(p["text"] for p in sorted(r["parole"], key=lambda p: p["x0"]))) for r in righe]
+
+
+def libro_milano(pagine):
+    """Mondiali 2025 (Microplus): una gara per pagina. Righe come
+       "1 5 ESP 98909 DEL RIO Adrian 2002 38.68 (1) 1:21.33 FA"   = posto, corsia, nazione, codice ICF, nome, anno
+       "111009 GRANERI Alex 2003 42.65 (2)"                       = altri componenti dell'equipaggio
+    I tempi seguiti da "(n)" sono intermedi; il tempo finale non ha la parentesi."""
+    out = []
+    for parole in pagine:
+        testo = righe_di_testo(parole)
+        prova = next((riconosci_prova(t) for t in testo[:5] if re.fullmatch(r"[KC][124] (Men|Women) \d+m", t)), None)
+        turno = next((t[8:] for t in testo if re.match(r"Results (Heat|Semifinal|Final)", t)), "")
+        gara = next((m for m in (re.match(r"Race (\d+) (\d\d)/(\d\d)/(\d{4})", t) for t in testo) if m), None)
+        if not prova or not turno or not gara:
+            continue
+        righe = []
+        for t in testo:
+            if t.startswith("Issued"):
+                break
+            m = re.match(r"(?:(\d+) )?(\d+) ([A-Z]{3}) (\d+) (.+?) ((?:19|20)\d\d)(?: (.*))?$", t)
+            if m:
+                resto = m.group(7) or ""
+                finali = re.findall(rf"(?<![\d:.])({TEMPO})(?![\d.])(?! ?\()", resto)
+                righe.append(riga(intero(m.group(1)), int(m.group(2)), m.group(3),
+                                  [{"nome": nome_standard(m.group(5)), "id": m.group(4), "anno": m.group(6)}],
+                                  trova_stato(resto) or (finali[0] if finali else "")))
+                continue
+            m = re.match(r"(\d{3,}) ([^\d(].*?) ((?:19|20)\d\d)\b", t)
+            if m and righe:
+                righe[-1]["atleti"].append({"nome": nome_standard(m.group(2)), "id": m.group(1), "anno": m.group(3)})
+        out.append({"nr": int(gara.group(1)), "prova": prova, "turno": turno, "righe": righe,
+                    "data": f"{gara.group(4)}-{gara.group(3)}-{gara.group(2)}"})
+    return out
+
+
+def libro_hefei(pagine, primo_giorno="2026-04-24"):
+    """Asiatici 2026: una gara per pagina. Il numero prima del nome e' il pettorale, NON il codice ICF.
+    La pagina non dice il giorno: quando l'ora di partenza torna indietro, e' cominciato il giorno dopo."""
+    out, giorno, ora_prima = [], int(primo_giorno[-2:]), 0
+    for parole in pagine:
+        testo = righe_di_testo(parole)
+        via = next((m for m in (re.search(r"Start Time: (\d\d):(\d\d) Race (\d+)", t) for t in testo) if m), None)
+        if not via:
+            continue
+        ora = int(via.group(1)) * 60 + int(via.group(2))
+        giorno += ora < ora_prima
+        ora_prima = ora
+        prova = next((p for p in (riconosci_prova(t) for t in testo[:6]
+                                  if re.match(r"(Men|Women)'s (Kayak|Canoe) (Single|Double|Four) \d+m", t)) if p), None)
+        turno = next((m.group(1) for m in (re.search(r"Center (Heat \d+|Semifinal(?: \d)?|Final(?: [A-F])?)", t)
+                                           for t in testo) if m), "")
+        if not prova or not turno:
+            continue
+        righe, dentro = [], False
+        for t in testo:
+            if t.startswith("Rank Lane"):
+                dentro = True
+                continue
+            if not dentro:
+                continue
+            if re.match(r"Progression|Chief", t):
+                break
+            m = re.match(r"(?:(\d+) )?(\d+) ([A-Z]{3}) (\d+) ([^\d]+?)(?= (?:\d|" + "|".join(STATI) + r")|$)(.*)$", t)
+            if m:
+                tempi = re.findall(rf"({TEMPO}) \( ?\d+ ?\)", m.group(6))         # l'ultimo e' il tempo finale
+                righe.append(riga(intero(m.group(1)), int(m.group(2)), m.group(3),
+                                  [{"nome": nome_standard(m.group(5)), "id": "", "anno": ""}],
+                                  trova_stato(m.group(6)) or (tempi[-1] if tempi else "")))
+                continue
+            m = re.match(r"(\d+) ([A-Z][^\d]+?)(?= \d|$)", t)
+            if m and righe:
+                righe[-1]["atleti"].append({"nome": nome_standard(m.group(2)), "id": "", "anno": ""})
+        out.append({"nr": int(via.group(3)), "prova": prova, "turno": turno, "righe": righe,
+                    "data": f"{primo_giorno[:8]}{giorno:02d}"})
+    return out
+
+
+def libro_szeged(pagine):
+    """Szeged 2025 (Digicorp): piu' gare per pagina, e una gara puo' continuare nella pagina dopo.
+    Qui il testo da solo non basta (i nomi stanno sopra e sotto la nazione), quindi si usano le
+    posizioni: la sigla della nazione e' il centro di ogni equipaggio; nomi e tempi piu' vicini a
+    quel centro sono i suoi. Colonne (x): posto 33-50, corsia 58-75, nazione 105-140,
+    nomi da 149, tempo 453-496, distacco da 496. Il libro non riporta i codici ICF."""
+    gare = {}
+    for parole in pagine:
+        righe_pag = []                                     # parole raccolte per altezza (nomi: stessa riga)
+        for p in sorted(parole, key=lambda p: (round(p["top"], 1), p["x0"])):
+            righe_pag.append(p)
+        titoli = []
+        for p in parole:                                   # titolo: "K4 Men 500m – Heat I ... Race 5 ... 16/05/2025"
+            if p["x0"] < 34 and re.fullmatch(r"[KC][124]", p["text"]):
+                testo = pulisci(" ".join(q["text"] for q in sorted((q for q in parole if abs(q["top"] - p["top"]) <= 2.5),
+                                                                   key=lambda q: q["x0"])))
+                m = re.match(r"([KC][124] (?:Men|Women) \d+m) \S+ (.+?) Race (\d+) .*?(\d\d)/(\d\d)/(\d{4})$", testo)
+                if m:
+                    titoli.append((p["top"], m))
+        titoli.sort(key=lambda x: x[0])
+        for i, (alto, m) in enumerate(titoli):
+            basso = titoli[i + 1][0] - 1 if i + 1 < len(titoli) else 1e9
+            corpo = [p for p in righe_pag if alto + 24 < p["top"] < basso]
+            # le note in fondo cominciano tutte a sinistra (x < 34) con un testo che non e' un posto
+            fine = min((p["top"] for p in corpo if p["x0"] < 34.5 and (not p["text"].isdigit() or any(
+                q["x0"] < 58 and q is not p and abs(q["top"] - p["top"]) < 1 for q in corpo))), default=1e9)
+            corpo = [p for p in corpo if p["top"] < fine - 0.5]
+            g = gare.setdefault(int(m.group(3)), {"nr": int(m.group(3)), "prova": riconosci_prova(m.group(1)), "righe": [],
+                                                  "turno": m.group(2), "data": f"{m.group(6)}-{m.group(5)}-{m.group(4)}"})
+            centri = sorted((p for p in corpo if 105 < p["x0"] < 140 and re.fullmatch(r"[A-Z]{3}", p["text"])),
+                            key=lambda p: p["top"])
+            for j, c in enumerate(centri):
+                su = (centri[j - 1]["top"] + c["top"]) / 2 if j else -1
+                giu = (centri[j + 1]["top"] + c["top"]) / 2 if j + 1 < len(centri) else 1e9
+                suoi = [p for p in corpo if su < p["top"] <= giu]
+                accanto = [p for p in suoi if abs(p["top"] - c["top"]) < 4]
+                posto = next((p["text"] for p in accanto if p["x0"] < 50 and p["text"].isdigit()), "")
+                corsia = next((p["text"] for p in accanto if 58 < p["x0"] < 75), "")
+                nomi = righe_di_testo([p for p in suoi if 149 < p["x0"] < 410])
+                destra = sorted((p for p in suoi if p["x0"] > 453), key=lambda p: (p["top"], p["x0"]))
+                stato = next((p["text"] for p in destra if p["text"] in STATI), "")
+                tempi = [p["text"] for p in destra if p["x0"] < 496 and re.fullmatch(TEMPO, p["text"])]
+                g["righe"].append(riga(intero(posto), intero(corsia), c["text"],
+                                       [{"nome": nome_standard(re.sub(r"\xad|\(cid:\d+\)", "-", n)), "id": "", "anno": ""}
+                                        for n in nomi], stato or (tempi[0] if tempi else "")))
+    return [g for g in sorted(gare.values(), key=lambda g: g["nr"]) if g["prova"]]
