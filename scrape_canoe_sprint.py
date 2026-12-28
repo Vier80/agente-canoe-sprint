@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Agente Canoe Sprint – risultati della canoa sprint (cronometristi -> Notion) (scheda 94)
 
-Versione 0.1 (28/12/2026)
+Versione 0.2 (28/12/2026) · corregge i nomi dei 1000 m di Szeged 2025, unisce i doppi codici ICF, riconosce i nomi
+    con la sola iniziale (Oceania 2026), non scrive le competizioni lette male
+Versione 0.1 (28/12/2026) · prima versione
 ---------------------------------------------------------------------------
 Legge dal 01/01/2025 i risultati Senior delle 10 prove olimpiche di LA28 e li scrive nel database
 Notion «Agente Canoe Sprint»: UNA RIGA PER EQUIPAGGIO E PER GARA (batteria, semifinale, finale).
@@ -50,7 +52,7 @@ import requests
 import lettori_canoe_sprint as L
 
 # ====================================================================== IMPOSTAZIONI
-VERSIONE = "0.1"
+VERSIONE = "0.2"
 CARTELLA = Path(".")
 INTEGRAZIONI = Path(__file__).with_name("integrazioni_canoe_sprint.csv")
 PAUSA = 1.0                 # secondi tra una richiesta e l'altra ai siti (cortesia)
@@ -116,6 +118,25 @@ GARE = [dict(zip(CAMPI_GARA, x)) for x in [
 GENERI = ("Men", "Women")
 STATI_NOTI = set(L.STATI)
 NEUTRALI = {"AIN-A": "RUS", "AIN-B": "BLR"}        # deciso da Gualtiero il 28/12/2026
+# Stesso atleta con due codici: provvisorio -> definitivo. Controllati uno per uno il 28/12/2026 (stesso nome,
+# nazione e anno di nascita): scheda 94 §4. Il codice «0» vale «nessun codice».
+CODICI_DOPPI = {"999614": "64604",     # ROU CHIRILA Catalin
+                "999963": "118712",    # ROU NUTA Oleg
+                "999636": "130418",    # ROU SPRINCEAN Ilie
+                "104985": "84272"}     # HUN UJFALVI Laura
+# La pagina dell'Oceania dà solo l'iniziale del nome. Se l'anno di nascita non basta a riconoscere l'atleta, provo
+# questi nomi completi (dai comunicati delle federazioni); l'ultimo è quello che scrivo se manca il codice.
+NOMI_COMPLETI = {
+    ("AUS", "BUCK A"): ["BULL Alyssa", "BUCK Aly"], ("AUS", "CLARKE A"): ["CLARKE Ally"],
+    ("AUS", "DROBOT N"): ["DROBOT Natalia"], ("AUS", "GREEN T"): ["GREEN Thomas"], ("AUS", "HARLEN K"): ["HARLEN Kailey"],
+    ("AUS", "HAVARD N"): ["HAVARD Noah"], ("AUS", "REID M"): ["REID Maguire"], ("NZL", "BRETT O"): ["BRETT Olivia"],
+    ("NZL", "CLANCY G"): ["CLANCY Grant"], ("NZL", "FISHER A"): ["FISHER Aimee"],
+    ("NZL", "KENNEDY J"): ["KENNEDY Jacqueline"], ("NZL", "LEGARTH H"): ["LEGARTH Hamish"],
+    ("NZL", "MATEHAERE L"): ["MATEHAERE Lucy"], ("NZL", "MUNRO J"): ["MUNRO James"], ("NZL", "NGATAKI K"): ["NGATAKI Kacey"],
+    ("NZL", "TATE C"): ["TATE Christy"], ("NZL", "THOMPSON Q"): ["THOMPSON Quaid"],
+}
+# Problemi di lettura che impediscono di scrivere una competizione
+GRAVI = ("equipaggio di", "nazione mancante", "corsia mancante", "turno non riconosciuto", "gara doppia")
 ARCHIVIO_MINIMO = 500       # sotto questi codici ICF noti, gli atleti senza codice non si possono riconoscere
 
 # Nomi ESATTI delle colonne del database (scheda 94 §7)
@@ -432,12 +453,17 @@ class Archivio:
         prove = [lambda q, u: q == p, lambda q, u: u == unito,
                  lambda q, u: len(q & p) >= 2 and (q <= p or p <= q),
                  lambda q, u: len(lista) >= 3 and set(lista[:-1]) <= q and any(w.startswith(lista[-1]) for w in q)]
+        iniziale = len(lista) >= 2 and len(lista[-1]) == 1  # «GREEN T» 1999: serve anche l'anno di nascita
+        if iniziale:
+            prove = [lambda q, u: set(lista[:-1]) <= q and any(w[0] == lista[-1] for w in q - set(lista[:-1]))]
         if noc == "VIE":                                   # «LE Thi Hien» e «LE Thi Thu Hien» sono due persone
             prove = prove[:2]
         esito = ("", "non trovato")
         for i, prova in enumerate(prove):
             trovati = {c for c, q, u in candidati if prova(q, u)}
-            if anno and i >= 2:                            # nome non identico: l'anno, se noto, deve coincidere
+            if iniziale:
+                trovati = {c for c in trovati if anno and anno in self.anni[c]}
+            elif anno and i >= 2:                          # nome non identico: l'anno, se noto, deve coincidere
                 trovati = {c for c in trovati if not self.anni[c] or anno in self.anni[c]}
             if len(trovati) > 1 and anno:
                 trovati = {c for c in trovati if anno in self.anni[c]} or trovati
@@ -457,9 +483,16 @@ def completa(righe, archivio):
     for r in righe:
         noc = NEUTRALI.get(r["noc_sito"], r["noc_sito"])
         nomi, codici = [], []
-        for a in r["atleti"]:
-            codice, motivo = (a["id"], "") if a["id"] else archivio.cerca(a["nome"], noc, a["anno"])
-            nomi.append(archivio.nome(codice) if codice else a["nome"])
+        nazioni = noc.split("/")                           # barca mista «AUS/TAH»: una nazione per atleta
+        for n, a in enumerate(r["atleti"]):
+            sua = nazioni[n] if len(nazioni) == len(r["atleti"]) else noc
+            codice, motivo = (a["id"], "") if a["id"] else archivio.cerca(a["nome"], sua, a["anno"])
+            noto = a["nome"]
+            for noto in [] if codice else NOMI_COMPLETI.get((sua, a["nome"]), []):
+                codice, motivo = archivio.cerca(noto, sua, a["anno"])
+                if codice:
+                    break
+            nomi.append(archivio.nome(codice) if codice else noto)
             codici.append(codice)
             if not codice:
                 persi[(noc, a["nome"])] = motivo
@@ -678,6 +711,16 @@ def main():
             incomplete.append(g["sigla"])
             log(f"  {g['sigla']}: INCOMPLETA, {len(gare)} gare su {g['attese']}, {vuote} vuote")
             continue
+        gravi = [n for n in note if n.startswith(GRAVI)]
+        if gravi:
+            incomplete.append(g["sigla"])
+            errori_sito.append(f"{g['sigla']} {g['nome']}: {len(gravi)} equipaggi o gare letti male (es. {gravi[0]}). "
+                               "Non scrivo niente di questa competizione")
+            log(f"  {g['sigla']}: LETTA MALE, {len(gravi)} problemi, es. {gravi[0]}")
+            continue
+        for x in gare:                                     # codici «0» e codici doppi
+            for a in (a for r in x["righe"] for a in r["atleti"]):
+                a["id"] = "" if a["id"] == "0" else CODICI_DOPPI.get(a["id"], a["id"])
         righe = prepara(g["sigla"], g["nome"], g["livello"], gare)
         for r in righe:
             for a in r["atleti"]:
@@ -791,6 +834,9 @@ def main():
     log(f"Righe senza NOC: {sum(not r['NOC'] for r in tutte)} · rimaste AIN: {sum(r['NOC'].startswith('AIN') for r in tutte)}"
         f" · senza equipaggio: {sum(not r['Equipaggio'] for r in tutte)}"
         f" · con Piazzamento finale: {sum(bool(r['Piazzamento finale']) for r in tutte):,}")
+    for r in tutte:
+        if r["NOC"].startswith("AIN"):
+            log(f"    AIN: {r['Equipaggio']} · {r['ID univoco']}")
     log(f"ID univoci ripetuti nel lancio: {sum(v > 1 for v in visti.values())} (deve essere 0)")
     log(f"Righe da controllare a mano (gara già in Notion, non scritte): "
         f"{sum(r['Esito'].startswith('da controllare') for r in tutte)}")

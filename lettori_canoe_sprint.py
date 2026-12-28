@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """
-lettori_canoe_sprint.py · versione 0.2 (28/12/2026)
+lettori_canoe_sprint.py · versione 0.3 (28/12/2026)
+  0.3: Szeged 2025, i tempi intermedi dei 1000 m non finiscono piu' tra i nomi; Milano 2025, posti a pari merito
   0.2: lettori dei tre libri PDF, semifinali A e B, nazione del Kosovo sul sito IMAS
 Progetto LA28 · Canoa sprint · scheda 94
 
@@ -448,6 +449,18 @@ TEMPO = r"(?:\d+:)?\d+\.\d+"
 STATO = r"\b(" + "|".join(STATI) + r")\b"
 
 
+def ripara_pari_merito(righe):
+    """Nei pari merito del libro di Milano il posto (o il tempo) della seconda barca puo' stare su un'altra
+    riga del PDF. Si ricava dall'altra barca: stesso tempo = stesso posto."""
+    for r in righe:
+        if r["stato"]:
+            continue
+        if r["tempo"] and not r["pos"]:
+            r["pos"] = 1 + sum(1 for q in righe if q["tempo"] and secondi(q["tempo"]) < secondi(r["tempo"]))
+        elif r["pos"] and not r["tempo"]:
+            r["tempo"] = next((q["tempo"] for q in righe if q["tempo"] and q["pos"] == r["pos"]), "")
+
+
 def righe_di_testo(parole):
     """Mette insieme le parole alla stessa altezza: una stringa per ogni riga della pagina."""
     righe = []
@@ -487,6 +500,7 @@ def libro_milano(pagine):
             m = re.match(r"(\d{3,}) ([^\d(].*?) ((?:19|20)\d\d)\b", t)
             if m and righe:
                 righe[-1]["atleti"].append({"nome": nome_standard(m.group(2)), "id": m.group(1), "anno": m.group(3)})
+        ripara_pari_merito(righe)
         out.append({"nr": int(gara.group(1)), "prova": prova, "turno": turno, "righe": righe,
                     "data": f"{gara.group(4)}-{gara.group(3)}-{gara.group(2)}"})
     return out
@@ -572,7 +586,8 @@ def libro_szeged(pagine):
                 accanto = [p for p in suoi if abs(p["top"] - c["top"]) < 4]
                 posto = next((p["text"] for p in accanto if p["x0"] < 50 and p["text"].isdigit()), "")
                 corsia = next((p["text"] for p in accanto if 58 < p["x0"] < 75), "")
-                nomi = righe_di_testo([p for p in suoi if 149 < p["x0"] < 410])
+                # nei 1000 m gli intermedi (750 e 500 m) stanno tra i nomi e il tempo: via tutto cio' che e' un tempo
+                nomi = righe_di_testo([p for p in suoi if 149 < p["x0"] < 410 and not re.fullmatch(TEMPO, p["text"])])
                 destra = sorted((p for p in suoi if p["x0"] > 453), key=lambda p: (p["top"], p["x0"]))
                 stato = next((p["text"] for p in destra if p["text"] in STATI), "")
                 tempi = [p["text"] for p in destra if p["x0"] < 496 and re.fullmatch(TEMPO, p["text"])]
