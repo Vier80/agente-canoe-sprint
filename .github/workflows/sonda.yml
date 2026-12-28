@@ -1,0 +1,52 @@
+# Workflow "Sonda Canoe Sprint" · versione 1 (28/12/2026)
+# Controlla da GitHub che i risultati della canoa sprint si possano leggere.
+# Non usa segreti e non scrive in Notion.
+# Come si lancia: Actions → "Sonda Canoe Sprint" → Run workflow.
+
+name: Sonda Canoe Sprint
+
+on:
+  workflow_dispatch:
+    inputs:
+      solo:
+        description: "Una gara sola: scrivere SOLO la sigla, es. MTL26 (vuoto = tutte)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  sonda:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      # 1. Scarica il codice del repository
+      - uses: actions/checkout@v4
+
+      # 2. Prepara Python
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # 3. Installa le librerie
+      - name: Installa le librerie
+        run: pip install -r requirements.txt
+
+      # 4. Lancia la sonda (il valore passa da una variabile: piu' sicuro)
+      - name: Lancia la sonda
+        env:
+          SOLO: ${{ github.event.inputs.solo }}
+        run: python sonda_canoe_sprint.py --solo "$SOLO"
+
+      # 5. Salva rapporto, CSV e pagine di esempio
+      - name: Salva il rapporto
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rapporto-sonda-canoe-sprint
+          path: |
+            rapporto_sonda.txt
+            prova_sonda.csv
+            pagine/
+          if-no-files-found: warn
